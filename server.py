@@ -146,11 +146,13 @@ LABELS = {"home_win": "Home win", "draw": "Draw", "away_win": "Away win",
           "away_or_draw": "Double chance X2", "home_or_away": "Double chance 12"}
 
 
-def best_picks(count=4, days=7):
-    """Highest-rated picks in the coming week, listed in kick-off order."""
+def best_picks(count=4, minimum=80):
+    """Today's picks (Kenya date), 80%+, listed in kick-off order."""
     now = datetime.now(timezone.utc)
+    midnight = (now + timedelta(hours=3)).replace(
+        hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
     start, end = (t.strftime("%Y-%m-%dT%H:%M:%SZ")
-                  for t in (now, now + timedelta(days=days)))
+                  for t in (now, midnight - timedelta(hours=3, seconds=1)))
     found, skipped = [], []
     for code, name in LEAGUES.items():
         try:
@@ -165,7 +167,8 @@ def best_picks(count=4, days=7):
             p = predict(matches, home, away)
             if p:
                 market, pct = max(p.items(), key=lambda kv: kv[1])
-                found.append((pct, m["utcDate"], name, home, away, market))
+                if pct >= minimum:
+                    found.append((pct, m["utcDate"], name, home, away, market))
     best = sorted(found, reverse=True)[:count]
     return sorted(best, key=lambda x: x[1]), skipped
 
@@ -194,14 +197,14 @@ async def home_page(request):
                  f"<small>{league}</small></td><td>{LABELS[market]}<br>"
                  f"<span class=pct>{pct}%</span></td></tr>")
     table = ("<table><tr><th>Time (EAT)</th><th>Match</th><th>Pick</th></tr>"
-             + rows + "</table>") if rows else "<p>No picks right now.</p>"
+             + rows + "</table>") if rows else "<p>No more matches today reach 80%. Check again tomorrow.</p>"
     if skipped:
         table += "<p>Could not load: " + ", ".join(skipped) + "</p>"
     return HTMLResponse(
         "<!doctype html><meta charset=utf-8><title>Bettorrr</title>"
         "<meta name=viewport content='width=device-width,initial-scale=1'>"
         f"<style>{CSS}</style><main><h1>&#9917; Bettorrr</h1>"
-        "<p>This week's top-rated football picks, free.</p>" + table +
+        "<p>Today's top-rated football picks, free.</p>" + table +
         "<p><small>Percentages are model estimates, not guarantees. Any pick "
         "can lose. 18+ only. Bet only what you can afford to lose.</small></p>"
         "</main>")
