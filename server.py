@@ -185,9 +185,25 @@ small{opacity:.75}.pct{display:inline-block;background:#facc15;
 border-radius:20px;padding:3px 8px;font-weight:700}"""
 
 
+def slip_html(pool):
+    """Up to 4 of today's 80%+ picks whose fair odds total at least 2."""
+    legs = sorted(pool)[:4]  # lowest qualifying chances give the highest odds
+    chance = math.prod(x[0] / 100 for x in legs)
+    head = "<h2>Accumulator &middot; HIGH RISK</h2>"
+    if len(legs) < 2 or not 2 <= 1 / chance <= 4:
+        return head + ("<p>No slip today: the 80%+ matches left can't reach "
+                       "total odds of 2.</p>")
+    items = "".join(f"<li>{escape(x[3])} v {escape(x[4])}: {LABELS[x[5]]}</li>"
+                    for x in sorted(legs, key=lambda x: x[1]))
+    return head + (f"<ul>{items}</ul><p>Fair total odds <b>{1 / chance:.2f}</b>"
+                   f". Estimated chance all win: <b>{chance:.0%}</b>. "
+                   "Bookmaker odds will differ.</p>")
+
+
 @mcp.custom_route("/", methods=["GET"])
 async def home_page(request):
-    picks, skipped = await run_in_threadpool(best_picks)
+    pool, skipped = await run_in_threadpool(best_picks, 1000)
+    picks = sorted(sorted(pool, reverse=True)[:4], key=lambda x: x[1])
     rows = ""
     for pct, date, league, home, away, market in picks:
         utc = datetime.strptime(date, "%Y-%m-%dT%H:%M:%SZ")
@@ -204,7 +220,7 @@ async def home_page(request):
         "<!doctype html><meta charset=utf-8><title>Bettorrr</title>"
         "<meta name=viewport content='width=device-width,initial-scale=1'>"
         f"<style>{CSS}</style><main><h1>&#9917; Bettorrr</h1>"
-        "<p>Today's top-rated football picks, free.</p>" + table +
+        "<p>Today's top-rated football picks, free.</p>" + table + slip_html(pool) +
         "<p><small>Percentages are model estimates, not guarantees. Any pick "
         "can lose. 18+ only. Bet only what you can afford to lose.</small></p>"
         "</main>")
