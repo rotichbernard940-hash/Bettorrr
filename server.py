@@ -2,10 +2,13 @@
 import math
 import os
 import time
+from html import escape
 from datetime import datetime, timedelta, timezone
 
 import httpx
 from mcp.server.fastmcp import FastMCP
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import HTMLResponse
 
 API = "https://api.football-data.org/v4"
 LEAGUES = {"PL": "Premier League", "PD": "La Liga", "SA": "Serie A",
@@ -134,6 +137,39 @@ def daily_picks(min_probability: float = 90, count: int = 7) -> dict:
     picks.sort(key=lambda x: x["probability"], reverse=True)
     return {"picks": picks[:count], "leagues_not_loaded": skipped,
             "warning": "Estimates only. Any pick can lose."}
+
+
+LABELS = {"home_win": "Home win", "draw": "Draw", "away_win": "Away win",
+          "over_1_5": "Over 1.5 goals", "over_2_5": "Over 2.5 goals",
+          "under_2_5": "Under 2.5 goals", "both_score": "GG",
+          "both_score_no": "NG", "home_or_draw": "Double chance 1X",
+          "away_or_draw": "Double chance X2", "home_or_away": "Double chance 12"}
+
+
+@mcp.custom_route("/", methods=["GET"])
+async def home_page(request):
+    data = await run_in_threadpool(daily_picks)
+    cards = ""
+    for p in data["picks"]:
+        utc = datetime.strptime(p["date_utc"], "%Y-%m-%dT%H:%M:%SZ")
+        when = (utc + timedelta(hours=3)).strftime("%d %b, %H:%M EAT")
+        cards += (f"<article><small>{p['league']} · {when}</small>"
+                  f"<h2>{escape(p['match'])}</h2><p><b>{LABELS[p['market']]}</b>"
+                  f" · estimated {p['probability']}% · break-even odds "
+                  f"{p['break_even_odds']}</p></article>")
+    cards = cards or "<p>No match reaches 90% in the next 24 hours.</p>"
+    if data["leagues_not_loaded"]:
+        cards += ("<p>Could not load: "
+                  + ", ".join(data["leagues_not_loaded"]) + "</p>")
+    return HTMLResponse(
+        "<!doctype html><meta charset=utf-8><title>Bettorrr</title>"
+        "<meta name=viewport content='width=device-width,initial-scale=1'>"
+        "<style>body{font-family:sans-serif;max-width:600px;margin:auto;"
+        "padding:16px;background:#0d1117;color:#eee}article{background:#161b22;"
+        "padding:12px;border-radius:10px;margin:12px 0}h2{font-size:18px}</style>"
+        "<h1>Bettorrr daily picks</h1>" + cards +
+        "<p><small>Model estimates, not guarantees. Any pick can lose. "
+        "18+ only. Bet only what you can afford to lose.</small></p>")
 
 
 if __name__ == "__main__":
