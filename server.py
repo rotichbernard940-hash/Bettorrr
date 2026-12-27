@@ -2,6 +2,7 @@
 import csv
 import math
 import os
+import threading
 import time
 from html import escape
 from zoneinfo import ZoneInfo
@@ -9,7 +10,6 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 from mcp.server.fastmcp import FastMCP
-from starlette.concurrency import run_in_threadpool
 from starlette.responses import HTMLResponse
 
 API = "https://api.football-data.org/v4"
@@ -286,6 +286,8 @@ main{max-width:640px;margin:auto;padding:12px}
 table{width:100%;border-collapse:collapse;background:var(--card);margin:12px 0;
 font-size:14px}th{background:#16a34a;color:#fff;text-align:left}
 th,td{padding:10px 8px;border-bottom:1px solid #64748b55}
+.record{background:var(--card);border-left:5px solid var(--gold);
+padding:14px;border-radius:8px;font-size:18px}
 .pct{color:var(--gold);font-weight:700}a{color:var(--gold)}"""
 
 JS = """function show(id){document.querySelectorAll('.page').forEach(
@@ -304,10 +306,9 @@ TERMS = """<h2>Terms of use</h2><ol>
 <li>The free service may change or stop at any time.</li></ol>"""
 
 
-@mcp.custom_route("/", methods=["GET"])
-async def home_page(request):
-    pool, skipped = await run_in_threadpool(best_picks, 1000)
-    past = await run_in_threadpool(history)
+def build_page():
+    pool, skipped = best_picks(1000)
+    past = history()
     rows = ""
     for pct, date, league, home, away, market in sorted(
             sorted(pool, reverse=True)[:4], key=lambda x: x[1]):
@@ -325,15 +326,18 @@ async def home_page(request):
         for pct, home, away, market, h, a in past[day]:
             ok = won(market, h, a)
             hits, total = hits + ok, total + 1
-            rows += (f"<tr><td>{escape(home)} v {escape(away)}</td>"
-                     f"<td>{LABELS[market]}</td><td>{h}-{a}</td>"
-                     f"<td>{'&#9989; Won' if ok else '&#10060; Lost'}</td></tr>")
-        old += f"<h3>{day:%d %b}</h3>" + table(
-            ["Match", "Pick", "Score", "Result"], rows)
-    summary = (f"<p><b>{hits} of {total} correct ({hits / total:.0%})</b></p>"
-               if total else "<p>No past results yet.</p>")
+            if ok:
+                rows += (f"<tr><td>{escape(home)} v {escape(away)}</td>"
+                         f"<td>{LABELS[market]}</td>"
+                         f"<td class=pct>{h}-{a} &#9989;</td></tr>")
+        if rows:
+            old += f"<h3>{day:%d %b}</h3>" + table(
+                ["Winning pick", "Market", "Score"], rows)
+    summary = (f"<p class=record><b>{hits} won &middot; {total - hits} lost"
+               f"</b><br>{hits / total:.0%} of {total} picks. Winners are "
+               "listed below.</p>" if total else "<p>No past results yet.</p>")
     contact = ("<p>Contact: <a href='tel:0722899768'>0722 899 768</a></p>")
-    return HTMLResponse(
+    return (
         "<!doctype html><meta charset=utf-8><title>Bettorrr</title>"
         "<meta name=viewport content='width=device-width,initial-scale=1'>"
         f"<style>{CSS}</style><header><b>&#9917; Bettorrr</b><button onclick="
@@ -359,5 +363,26 @@ async def home_page(request):
         f"afford to lose.</small></p></main><script>{JS}</script>")
 
 
+_page = {"html": "<meta charset=utf-8><meta http-equiv=refresh content=15>"
+                 "<body style='font-family:sans-serif'><h2>Bettorrr</h2>"
+                 "<p>Loading today's picks&hellip;</p>"}
+
+
+def refresh_page():
+    """Rebuild the page every 15 minutes so visitors never wait for data."""
+    while True:
+        try:
+            _page["html"] = build_page()
+        except Exception as error:
+            print("Page refresh failed:", repr(error))
+        time.sleep(900)
+
+
+@mcp.custom_route("/", methods=["GET"])
+async def home_page(request):
+    return HTMLResponse(_page["html"])
+
+
 if __name__ == "__main__":
+    threading.Thread(target=refresh_page, daemon=True).start()
     mcp.run(transport="streamable-http")
