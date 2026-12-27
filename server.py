@@ -1,8 +1,10 @@
 """Football analysis MCP connector. Probabilities are estimates, never guarantees."""
+import csv
 import math
 import os
 import time
 from html import escape
+from zoneinfo import ZoneInfo
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -18,12 +20,55 @@ LEAGUES = {"PL": "Premier League", "PD": "La Liga", "SA": "Serie A",
 mcp = FastMCP("football-analyst", host="0.0.0.0",
               port=int(os.environ.get("PORT", 8000)))
 _cache = {}
+FD = "https://football-data.co.uk"
+CSV_LEAGUES = {"E2": "League One", "E3": "League Two", "EC": "National League",
+    "SC0": "Scottish Premiership", "SC1": "Scottish Championship",
+    "SC2": "Scottish League One", "SC3": "Scottish League Two",
+    "D2": "2. Bundesliga", "I2": "Serie B", "SP2": "La Liga 2",
+    "F2": "Ligue 2", "B1": "Belgian Pro League", "T1": "Turkish Super Lig",
+    "G1": "Greek Super League"}
+LEAGUES.update(CSV_LEAGUES)
+
+
+def read_csv(url):
+    if url not in _cache or time.time() - _cache[url][0] > 900:
+        r = httpx.get(url, timeout=30, follow_redirects=True)
+        r.raise_for_status()
+        text = r.content.decode("utf-8-sig", errors="replace")
+        _cache[url] = (time.time(), list(csv.DictReader(text.splitlines())))
+    return _cache[url][1]
+
+
+def csv_matches(code):
+    """Results and fixtures from football-data.co.uk, shaped like the API's."""
+    now = datetime.now(timezone.utc)
+    year = now.year % 100 - (now.month < 7)
+    results = read_csv(f"{FD}/mmz4281/{year}{year + 1}/{code}.csv")
+    fixtures = [r for r in read_csv(f"{FD}/fixtures.csv") if r.get("Div") == code]
+
+    def match(r, status):
+        when = datetime.strptime(
+            f"{r['Date']} {r.get('Time') or '15:00'}", "%d/%m/%Y %H:%M"
+        ).replace(tzinfo=ZoneInfo("Europe/London")).astimezone(timezone.utc)
+        score = ({"home": int(r["FTHG"]), "away": int(r["FTAG"])}
+                 if status == "FINISHED" else {})
+        return {"status": status, "utcDate": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "homeTeam": {"name": r["HomeTeam"]},
+                "awayTeam": {"name": r["AwayTeam"]},
+                "score": {"fullTime": score}}
+
+    done = [match(r, "FINISHED") for r in results if r.get("FTHG")]
+    played = {(m["homeTeam"]["name"], m["awayTeam"]["name"]) for m in done}
+    return done + [match(r, "SCHEDULED") for r in fixtures
+                   if (r["HomeTeam"], r["AwayTeam"]) not in played]
 
 
 def get_matches(league):
     """Season matches, cached 15 minutes to respect the free rate limit."""
     if league not in LEAGUES:
         raise ValueError(f"League must be one of {list(LEAGUES)}")
+    if league in CSV_LEAGUES:
+        return csv_matches(league)
     if league in _cache and time.time() - _cache[league][0] < 900:
         return _cache[league][1]
     r = httpx.get(f"{API}/competitions/{league}/matches", timeout=30,
