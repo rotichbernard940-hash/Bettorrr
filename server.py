@@ -163,7 +163,7 @@ def daily_picks(min_probability: float = 90, count: int = 7) -> dict:
     for code, name in LEAGUES.items():
         try:
             matches = get_matches(code)
-        except httpx.HTTPError:
+        except Exception:
             skipped.append(name)
             continue
         for m in upcoming(matches):
@@ -202,7 +202,7 @@ def best_picks(count=4, minimum=80):
     for code, name in LEAGUES.items():
         try:
             matches = get_matches(code)
-        except httpx.HTTPError:
+        except Exception:
             skipped.append(name)
             continue
         for m in upcoming(matches):
@@ -218,21 +218,9 @@ def best_picks(count=4, minimum=80):
     return sorted(best, key=lambda x: x[1]), skipped
 
 
-CSS = """body{margin:0;font-family:system-ui,sans-serif;color:#fff;min-height:100vh;
-background:linear-gradient(160deg,#0f172a,#064e3b)}
-main{max-width:640px;margin:auto;padding:20px 12px}
-h1{font-size:34px;margin:0;color:#facc15}
-table{width:100%;border-collapse:collapse;background:#fff;color:#0f172a;
-border-radius:14px;overflow:hidden;margin:18px 0;font-size:14px}
-th{background:#16a34a;color:#fff;text-align:left}
-th,td{padding:12px 8px}tr:nth-child(even) td{background:#ecfdf5}
-small{opacity:.75}.pct{display:inline-block;background:#facc15;
-border-radius:20px;padding:3px 8px;font-weight:700}"""
-
-
 def slip_html(pool):
     """Up to 4 of today's 80%+ picks whose fair odds total at least 2."""
-    legs = sorted(pool)[:4]  # lowest qualifying chances give the highest odds
+    legs = sorted(pool)[:4]
     chance = math.prod(x[0] / 100 for x in legs)
     head = "<h2>Accumulator &middot; HIGH RISK</h2>"
     if len(legs) < 2 or not 2 <= 1 / chance <= 4:
@@ -245,30 +233,130 @@ def slip_html(pool):
                    "Bookmaker odds will differ.</p>")
 
 
+def won(market, h, a):
+    return {"home_win": h > a, "draw": h == a, "away_win": a > h,
+            "over_1_5": h + a > 1, "over_2_5": h + a > 2,
+            "under_2_5": h + a < 3, "both_score": h > 0 and a > 0,
+            "both_score_no": h == 0 or a == 0, "home_or_draw": h >= a,
+            "away_or_draw": a >= h, "home_or_away": h != a}[market]
+
+
+def history(days=7):
+    """Re-runs the model on past days, using only earlier results."""
+    today = (datetime.now(timezone.utc) + timedelta(hours=3)).date()
+    by_day = {}
+    for code in LEAGUES:
+        try:
+            done = [m for m in get_matches(code) if m["status"] == "FINISHED"]
+        except Exception:
+            continue
+        for m in done:
+            utc = datetime.strptime(m["utcDate"], "%Y-%m-%dT%H:%M:%SZ")
+            day = (utc + timedelta(hours=3)).date()
+            if not 0 <= (today - day).days <= days:
+                continue
+            cut = f"{day - timedelta(days=1)}T21:00:00Z"
+            home, away = m["homeTeam"]["name"], m["awayTeam"]["name"]
+            p = predict([x for x in done if x["utcDate"] < cut], home, away)
+            if not p:
+                continue
+            market, pct = max(p.items(), key=lambda kv: kv[1])
+            if pct >= 80:
+                sc = m["score"]["fullTime"]
+                by_day.setdefault(day, []).append(
+                    (pct, home, away, market, sc["home"], sc["away"]))
+    return {d: sorted(v, reverse=True)[:4] for d, v in by_day.items()}
+
+
+def table(head, rows):
+    return ("<table><tr>" + "".join(f"<th>{h}</th>" for h in head)
+            + "</tr>" + rows + "</table>")
+
+
+CSS = """:root{--bg:#0b1220;--card:#131c2e;--text:#f1f5f9;--gold:#facc15}
+.light{--bg:#f1f5f9;--card:#fff;--text:#0f172a;--gold:#a16207}
+body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--text)}
+header{display:flex;justify-content:space-between;align-items:center;
+padding:14px 16px;background:#065f46;color:#fff}header b{font-size:24px}
+button{border:0;border-radius:8px;padding:10px 12px;font-size:15px;
+background:#16a34a;color:#fff;margin:2px}
+main{max-width:640px;margin:auto;padding:12px}
+.page{display:none}.page.on{display:block}
+#menu{display:none;background:var(--card);padding:10px 16px}#menu.on{display:block}
+table{width:100%;border-collapse:collapse;background:var(--card);margin:12px 0;
+font-size:14px}th{background:#16a34a;color:#fff;text-align:left}
+th,td{padding:10px 8px;border-bottom:1px solid #64748b55}
+.pct{color:var(--gold);font-weight:700}a{color:var(--gold)}"""
+
+JS = """function show(id){document.querySelectorAll('.page').forEach(
+e=>e.classList.toggle('on',e.id==id));
+document.getElementById('menu').classList.remove('on')}
+function theme(){var l=document.body.classList.toggle('light');
+try{localStorage.setItem('light',l?'1':'')}catch(e){}}
+try{if(localStorage.getItem('light'))document.body.classList.add('light')}catch(e){}"""
+
+TERMS = """<h2>Terms of use</h2><ol>
+<li>For adults aged 18 and over only.</li>
+<li>Picks are computer estimates for information. No win is guaranteed.</li>
+<li>Bettorrr does not take bets or hold money.</li>
+<li>You decide whether to bet and you carry any loss.</li>
+<li>Data may be late, incomplete or wrong.</li>
+<li>The free service may change or stop at any time.</li></ol>"""
+
+
 @mcp.custom_route("/", methods=["GET"])
 async def home_page(request):
     pool, skipped = await run_in_threadpool(best_picks, 1000)
-    picks = sorted(sorted(pool, reverse=True)[:4], key=lambda x: x[1])
+    past = await run_in_threadpool(history)
     rows = ""
-    for pct, date, league, home, away, market in picks:
-        utc = datetime.strptime(date, "%Y-%m-%dT%H:%M:%SZ")
-        when = utc + timedelta(hours=3)
-        rows += (f"<tr><td><b>{when:%d %b}</b><br>{when:%H:%M}</td>"
-                 f"<td><b>{escape(home)}</b><br>v {escape(away)}<br>"
-                 f"<small>{league}</small></td><td>{LABELS[market]}<br>"
+    for pct, date, league, home, away, market in sorted(
+            sorted(pool, reverse=True)[:4], key=lambda x: x[1]):
+        when = datetime.strptime(date, "%Y-%m-%dT%H:%M:%SZ") + timedelta(hours=3)
+        rows += (f"<tr><td>{when:%H:%M}</td><td>{escape(home)} v {escape(away)}"
+                 f"<br><small>{league}</small></td><td>{LABELS[market]}<br>"
                  f"<span class=pct>{pct}%</span></td></tr>")
-    table = ("<table><tr><th>Time (EAT)</th><th>Match</th><th>Pick</th></tr>"
-             + rows + "</table>") if rows else "<p>No more matches today reach 80%. Check again tomorrow.</p>"
+    today = (table(["Time", "Match", "Pick"], rows) if rows
+             else "<p>No more matches today reach 80%.</p>") + slip_html(pool)
     if skipped:
-        table += "<p>Could not load: " + ", ".join(skipped) + "</p>"
+        today += "<p><small>Could not load: " + ", ".join(skipped) + "</small></p>"
+    old, hits, total = "", 0, 0
+    for day in sorted(past, reverse=True):
+        rows = ""
+        for pct, home, away, market, h, a in past[day]:
+            ok = won(market, h, a)
+            hits, total = hits + ok, total + 1
+            rows += (f"<tr><td>{escape(home)} v {escape(away)}</td>"
+                     f"<td>{LABELS[market]}</td><td>{h}-{a}</td>"
+                     f"<td>{'&#9989; Won' if ok else '&#10060; Lost'}</td></tr>")
+        old += f"<h3>{day:%d %b}</h3>" + table(
+            ["Match", "Pick", "Score", "Result"], rows)
+    summary = (f"<p><b>{hits} of {total} correct ({hits / total:.0%})</b></p>"
+               if total else "<p>No past results yet.</p>")
+    contact = ("<p>Contact: <a href='tel:0722899768'>0722 899 768</a></p>")
     return HTMLResponse(
         "<!doctype html><meta charset=utf-8><title>Bettorrr</title>"
         "<meta name=viewport content='width=device-width,initial-scale=1'>"
-        f"<style>{CSS}</style><main><h1>&#9917; Bettorrr</h1>"
-        "<p>Today's top-rated football picks, free.</p>" + table + slip_html(pool) +
-        "<p><small>Percentages are model estimates, not guarantees. Any pick "
-        "can lose. 18+ only. Bet only what you can afford to lose.</small></p>"
-        "</main>")
+        f"<style>{CSS}</style><header><b>&#9917; Bettorrr</b><button onclick="
+        "\"document.getElementById('menu').classList.toggle('on')\">&#9776;"
+        "</button></header><div id=menu><button onclick=\"show('terms')\">Terms"
+        "</button><button onclick=\"show('settings')\">App settings</button>"
+        f"{contact}</div><main><button onclick=\"show('today')\">Today</button>"
+        "<button onclick=\"show('tomorrow')\">Tomorrow</button>"
+        "<button onclick=\"show('history')\">History</button>"
+        "<button onclick=\"show('premium')\">&#11088; Premium</button>"
+        f"<section id=today class='page on'><h2>Today's free picks</h2>{today}"
+        "</section><section id=tomorrow class=page><h2>Tomorrow</h2>"
+        "<p>Not active yet. Coming soon.</p></section>"
+        "<section id=history class=page><h2>Last 7 days</h2><p><small>This is the "
+        "model re-run on past matches, not a record of picks published on this "
+        f"site.</small></p>{summary}{old}</section>"
+        "<section id=premium class=page><h2>Premium tips</h2><p><b>Coming soon."
+        "</b> Paid access is not open. Please do not send money yet.</p></section>"
+        f"<section id=terms class=page>{TERMS}{contact}</section>"
+        "<section id=settings class=page><h2>App settings</h2>"
+        "<button onclick=theme()>Light / dark mode</button></section>"
+        "<p><small>18+ only. Estimates, not guarantees. Bet only what you can "
+        f"afford to lose.</small></p></main><script>{JS}</script>")
 
 
 if __name__ == "__main__":
