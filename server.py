@@ -146,30 +146,65 @@ LABELS = {"home_win": "Home win", "draw": "Draw", "away_win": "Away win",
           "away_or_draw": "Double chance X2", "home_or_away": "Double chance 12"}
 
 
+def best_picks(count=4, days=7):
+    """Highest-rated picks in the coming week, listed in kick-off order."""
+    now = datetime.now(timezone.utc)
+    start, end = (t.strftime("%Y-%m-%dT%H:%M:%SZ")
+                  for t in (now, now + timedelta(days=days)))
+    found, skipped = [], []
+    for code, name in LEAGUES.items():
+        try:
+            matches = get_matches(code)
+        except httpx.HTTPError:
+            skipped.append(name)
+            continue
+        for m in upcoming(matches):
+            if not start <= m["utcDate"] <= end:
+                continue
+            home, away = m["homeTeam"]["name"], m["awayTeam"]["name"]
+            p = predict(matches, home, away)
+            if p:
+                market, pct = max(p.items(), key=lambda kv: kv[1])
+                found.append((pct, m["utcDate"], name, home, away, market))
+    best = sorted(found, reverse=True)[:count]
+    return sorted(best, key=lambda x: x[1]), skipped
+
+
+CSS = """body{margin:0;font-family:system-ui,sans-serif;color:#fff;min-height:100vh;
+background:linear-gradient(160deg,#0f172a,#064e3b)}
+main{max-width:640px;margin:auto;padding:20px 12px}
+h1{font-size:34px;margin:0;color:#facc15}
+table{width:100%;border-collapse:collapse;background:#fff;color:#0f172a;
+border-radius:14px;overflow:hidden;margin:18px 0;font-size:14px}
+th{background:#16a34a;color:#fff;text-align:left}
+th,td{padding:12px 8px}tr:nth-child(even) td{background:#ecfdf5}
+small{opacity:.75}.pct{display:inline-block;background:#facc15;
+border-radius:20px;padding:3px 8px;font-weight:700}"""
+
+
 @mcp.custom_route("/", methods=["GET"])
 async def home_page(request):
-    data = await run_in_threadpool(daily_picks)
-    cards = ""
-    for p in data["picks"]:
-        utc = datetime.strptime(p["date_utc"], "%Y-%m-%dT%H:%M:%SZ")
-        when = (utc + timedelta(hours=3)).strftime("%d %b, %H:%M EAT")
-        cards += (f"<article><small>{p['league']} · {when}</small>"
-                  f"<h2>{escape(p['match'])}</h2><p><b>{LABELS[p['market']]}</b>"
-                  f" · estimated {p['probability']}% · break-even odds "
-                  f"{p['break_even_odds']}</p></article>")
-    cards = cards or "<p>No match reaches 90% in the next 24 hours.</p>"
-    if data["leagues_not_loaded"]:
-        cards += ("<p>Could not load: "
-                  + ", ".join(data["leagues_not_loaded"]) + "</p>")
+    picks, skipped = await run_in_threadpool(best_picks)
+    rows = ""
+    for pct, date, league, home, away, market in picks:
+        utc = datetime.strptime(date, "%Y-%m-%dT%H:%M:%SZ")
+        when = utc + timedelta(hours=3)
+        rows += (f"<tr><td><b>{when:%d %b}</b><br>{when:%H:%M}</td>"
+                 f"<td><b>{escape(home)}</b><br>v {escape(away)}<br>"
+                 f"<small>{league}</small></td><td>{LABELS[market]}<br>"
+                 f"<span class=pct>{pct}%</span></td></tr>")
+    table = ("<table><tr><th>Time (EAT)</th><th>Match</th><th>Pick</th></tr>"
+             + rows + "</table>") if rows else "<p>No picks right now.</p>"
+    if skipped:
+        table += "<p>Could not load: " + ", ".join(skipped) + "</p>"
     return HTMLResponse(
         "<!doctype html><meta charset=utf-8><title>Bettorrr</title>"
         "<meta name=viewport content='width=device-width,initial-scale=1'>"
-        "<style>body{font-family:sans-serif;max-width:600px;margin:auto;"
-        "padding:16px;background:#0d1117;color:#eee}article{background:#161b22;"
-        "padding:12px;border-radius:10px;margin:12px 0}h2{font-size:18px}</style>"
-        "<h1>Bettorrr daily picks</h1>" + cards +
-        "<p><small>Model estimates, not guarantees. Any pick can lose. "
-        "18+ only. Bet only what you can afford to lose.</small></p>")
+        f"<style>{CSS}</style><main><h1>&#9917; Bettorrr</h1>"
+        "<p>This week's top-rated football picks, free.</p>" + table +
+        "<p><small>Percentages are model estimates, not guarantees. Any pick "
+        "can lose. 18+ only. Bet only what you can afford to lose.</small></p>"
+        "</main>")
 
 
 if __name__ == "__main__":
