@@ -1,5 +1,6 @@
 """Football analysis MCP connector. Probabilities are estimates, never guarantees."""
 import csv
+import hashlib
 import math
 import os
 import threading
@@ -306,6 +307,31 @@ TERMS = """<h2>Terms of use</h2><ol>
 <li>The free service may change or stop at any time.</li></ol>"""
 
 
+def free_picks(count=4):
+    """Today's picks near 50%, shuffled by date so they stay put all day."""
+    now = datetime.now(timezone.utc)
+    today = (now + timedelta(hours=3)).date()
+    start = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    end = f"{today}T20:59:59Z"
+    found = []
+    for code, name in LEAGUES.items():
+        try:
+            matches = get_matches(code)
+        except Exception:
+            continue
+        for m in upcoming(matches):
+            if not start <= m["utcDate"] <= end:
+                continue
+            home, away = m["homeTeam"]["name"], m["awayTeam"]["name"]
+            p = predict(matches, home, away) or {}
+            near = [(abs(v - 50), k, v) for k, v in p.items() if 45 <= v <= 55]
+            if near:
+                _, market, pct = min(near)
+                key = hashlib.md5(f"{today}{home}{away}".encode()).hexdigest()
+                found.append((key, m["utcDate"], name, home, away, market, pct))
+    return sorted(sorted(found)[:count], key=lambda x: x[1])
+
+
 def build_page():
     pool, skipped = best_picks(1000)
     past = history()
@@ -320,6 +346,18 @@ def build_page():
              else "<p>No more matches today reach 80%.</p>") + slip_html(pool)
     if skipped:
         today += "<p><small>Could not load: " + ", ".join(skipped) + "</small></p>"
+    rows = ""
+    for _, date, league, home, away, market, pct in free_picks():
+        when = datetime.strptime(date, "%Y-%m-%dT%H:%M:%SZ") + timedelta(hours=3)
+        rows += (f"<tr><td>{when:%H:%M}</td><td>{escape(home)} v {escape(away)}"
+                 f"<br><small>{league}</small></td><td>{LABELS[market]}<br>"
+                 f"<span class=pct>{pct}%</span></td></tr>")
+    free = (table(["Time", "Match", "Pick"], rows) if rows
+            else "<p>No free tips left today.</p>")
+    nav = ("<p class=record>&#11088; Premium: free for now, paid soon.</p>"
+           "<button onclick=\"show('today')\">Today</button>"
+           "<button onclick=\"show('tomorrow')\">Tomorrow</button>"
+           "<button onclick=\"show('history')\">History</button>")
     old, hits, total = "", 0, 0
     for day in sorted(past, reverse=True):
         rows = ""
@@ -344,23 +382,20 @@ def build_page():
         "\"document.getElementById('menu').classList.toggle('on')\">&#9776;"
         "</button></header><div id=menu><button onclick=\"show('terms')\">Terms"
         "</button><button onclick=\"show('settings')\">App settings</button>"
-        f"{contact}</div><main><button onclick=\"show('today')\">Today</button>"
-        "<button onclick=\"show('tomorrow')\">Tomorrow</button>"
-        "<button onclick=\"show('history')\">History</button>"
-        "<button onclick=\"show('premium')\">&#11088; Premium</button>"
-        f"<section id=today class='page on'><h2>Today's free picks</h2>{today}"
-        "</section><section id=tomorrow class=page><h2>Tomorrow</h2>"
-        "<p>Not active yet. Coming soon.</p></section>"
-        "<section id=history class=page><h2>Last 7 days</h2><p><small>This is the "
-        "model re-run on past matches, not a record of picks published on this "
-        f"site.</small></p>{summary}{old}</section>"
-        "<section id=premium class=page><h2>Premium tips</h2><p><b>Coming soon."
-        "</b> Paid access is not open. Please do not send money yet.</p></section>"
+        f"{contact}</div><main><button onclick=\"show('free')\">Free tips</button>"
+        "<button onclick=\"show('today')\">&#11088; Premium</button>"
+        f"<section id=free class='page on'><h2>Free tips</h2>{free}</section>"
+        f"<section id=today class=page>{nav}<h2>Today</h2>{today}</section>"
+        f"<section id=tomorrow class=page>{nav}<h2>Tomorrow</h2>"
+        "<p>Coming soon.</p></section>"
+        f"<section id=history class=page>{nav}<h2>Last 7 days</h2>{summary}{old}"
+        "<p><small>Model re-run on past matches, not previously published picks."
+        "</small></p></section>"
         f"<section id=terms class=page>{TERMS}{contact}</section>"
         "<section id=settings class=page><h2>App settings</h2>"
         "<button onclick=theme()>Light / dark mode</button></section>"
-        "<p><small>18+ only. Estimates, not guarantees. Bet only what you can "
-        f"afford to lose.</small></p></main><script>{JS}</script>")
+        "<p><small>Data-driven football picks. No win is guaranteed. 18+ only. "
+        f"Bet responsibly.</small></p></main><script>{JS}</script>")
 
 
 _page = {"html": "<meta charset=utf-8><meta http-equiv=refresh content=15>"
